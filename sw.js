@@ -3,15 +3,18 @@
  * This worker never reads or deletes game progress (localStorage / IndexedDB).
  */
 'use strict';
-const VERSION = '2026.12.05-pwa.1';
+const VERSION = '2026.12.05-music.2';
 const SCOPE = new URL(self.registration.scope);
 const PREFIX = `blade-clash-pwa:${SCOPE.pathname}:`;
 const SHELL_CACHE = `${PREFIX}${VERSION}:shell`;
 const ENGINE_CACHE = `${PREFIX}${VERSION}:engine`;
-const ACTIVE_CACHES = new Set([SHELL_CACHE, ENGINE_CACHE]);
+const MUSIC_CACHE = `${PREFIX}music-v1`;
+const ACTIVE_CACHES = new Set([SHELL_CACHE, ENGINE_CACHE, MUSIC_CACHE]);
 const absolute = path => new URL(path, SCOPE).href;
 const ENTRY = absolute('index.html');
 const SHELL = ['index.html', 'manifest.json', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png'].map(absolute);
+const MUSIC = [{"path": "music/zany-slowed.ogg", "bytes": 1601479}, {"path": "music/call-the-doctor.ogg", "bytes": 2639704}, {"path": "music/montagem-polychrome-slowed.ogg", "bytes": 2772161}, {"path": "music/limitekk-slowed.ogg", "bytes": 1656550}, {"path": "music/the-one-that-got-away-hardstyle.ogg", "bytes": 1581223}, {"path": "music/s0n6f0rmyd34th-ultra-slowed.ogg", "bytes": 1667760}, {"path": "music/meant-to-be-hardstyle.ogg", "bytes": 2283675}, {"path": "music/cool-for-the-summer.ogg", "bytes": 2975926}];
+const MUSIC_URLS = new Map(MUSIC.map(t => [absolute(t.path),t]));
 const ENGINE = 'https://cdn.jsdelivr.net/npm/three@0.160.1/build/three.module.js';
 const ENGINE_MIRROR = 'https://unpkg.com/three@0.160.1/build/three.module.js';
 const ADDON_BASE = 'https://cdn.jsdelivr.net/npm/three@0.160.1/examples/jsm/';
@@ -136,8 +139,10 @@ function once(key, load) {
 }
 self.addEventListener('fetch', event => {
   const request = event.request;
-  if (request.method !== 'GET' || request.headers.has('range')) return;
+  if (request.method !== 'GET') return;
   const url = new URL(request.url);
+  if (MUSIC_URLS.has(url.href)) { event.respondWith(serveMusic(request)); return; }
+  if (request.headers.has('range')) return;
   if (url.protocol !== 'https:' && url.protocol !== 'http:') return;
   const clean = new URL(url.href); clean.search = ''; clean.hash = '';
   if (request.mode === 'navigate' && localRoutes.has(clean.href)) {
@@ -168,8 +173,37 @@ self.addEventListener('message', event => {
       catch { status = {type:'PWA_STATUS', version:VERSION, ready:false, cachedAddons:0}; }
       (event.ports?.[0] || event.source)?.postMessage(status);
     })());
+  } else if (event.data?.type === 'MUSIC_STATUS' || event.data?.type === 'MUSIC_DOWNLOAD') {
+    const port = event.ports?.[0];
+    if (port) event.waitUntil(handleMusicMessage(event.data.type, port));
   } else if (event.data?.type === 'ACTIVATE_UPDATE') {
     // Only on explicit user action in Settings. Does not reload or touch the save.
     event.waitUntil(self.skipWaiting());
   }
 });
+
+/* Soundtrack cache is independent of release caches and never blocks game installation. */
+let musicDownload=null;
+async function musicCount(){const cache=await caches.open(MUSIC_CACHE);let n=0;for(const url of MUSIC_URLS.keys()){if(await cache.match(url))n++}return n}
+async function cacheMusic(url){const info=MUSIC_URLS.get(url);const cache=await caches.open(MUSIC_CACHE);const saved=await cache.match(url);if(saved)return saved;
+  const response=await timedFetch(url,{credentials:'same-origin',cache:'reload'},45000);
+  if(response.status!==200||response.redirected)throw new Error('Missing audio: '+info.path);
+  const type=response.headers.get('content-type')||'';
+  if(!/^(audio\/|application\/ogg|application\/octet-stream)/i.test(type))throw new Error('Invalid audio type: '+info.path);
+  const bytes=await response.arrayBuffer();if(bytes.byteLength!==info.bytes)throw new Error('Incomplete audio: '+info.path);
+  const full=new Response(bytes,{headers:{'Content-Type':'audio/ogg','Content-Length':String(bytes.byteLength),'Accept-Ranges':'bytes'}});await cache.put(url,full.clone());return full;
+}
+async function musicRange(full,header){const blob=await full.blob(),size=blob.size;const m=/^bytes=(\d*)-(\d*)$/i.exec(header.trim());let a,b;
+  if(m&&m[1]){a=Number(m[1]);b=m[2]?Math.min(Number(m[2]),size-1):size-1}else if(m&&m[2]&&Number(m[2])>0){a=Math.max(0,size-Number(m[2]));b=size-1}
+  if(!Number.isSafeInteger(a)||!Number.isSafeInteger(b)||a<0||a>=size||b<a)return new Response(null,{status:416,headers:{'Content-Range':`bytes */${size}`,'Accept-Ranges':'bytes'}});
+  return new Response(blob.slice(a,b+1),{status:206,headers:{'Content-Type':'audio/ogg','Content-Range':`bytes ${a}-${b}/${size}`,'Content-Length':String(b-a+1),'Accept-Ranges':'bytes'}});
+}
+async function serveMusic(request){const saved=await cacheRead(MUSIC_CACHE,request.url),range=request.headers.get('range');if(saved)return range?musicRange(saved,range):saved;
+  // Stream from the network on first listen. Never cache partial 206 responses.
+  try{return await timedFetch(request,{},45000)}catch{return new Response('Track not available offline. Download it online first.',{status:503})}
+}
+async function handleMusicMessage(type,port){try{if(type==='MUSIC_STATUS'){port.postMessage({type:'MUSIC_STATUS',cached:await musicCount(),total:MUSIC.length});return}
+  if(!musicDownload){musicDownload=(async()=>{let failures=[];for(const url of MUSIC_URLS.keys()){try{await cacheMusic(url)}catch(e){failures.push(String(e.message||e))}for(const p of musicPorts){try{p.postMessage({type:'MUSIC_PROGRESS',cached:await musicCount(),total:MUSIC.length})}catch{}}}return failures})().finally(()=>{musicDownload=null})}
+  musicPorts.add(port);try{const failures=await musicDownload;port.postMessage({type:failures.length?'MUSIC_ERROR':'MUSIC_STATUS',cached:await musicCount(),total:MUSIC.length,message:failures.length?failures[0]:''})}finally{musicPorts.delete(port)}
+}catch(e){port.postMessage({type:'MUSIC_ERROR',message:String(e.message||e)})}}
+const musicPorts=new Set();
