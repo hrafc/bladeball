@@ -1,0 +1,22 @@
+{
+  "id": "./",
+  "name": "Blade Clash: NEXUS",
+  "short_name": "Blade Clash",
+  "description": "A competitive 3D blade arena. Parry the ball, defeat AI opponents, unlock swords, abilities and emotes.",
+  "lang": "en",
+  "dir": "ltr",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "landscape",
+  "background_color": "#080d15",
+  "theme_color": "#0b111c",
+  "categories": ["games", "entertainment"],
+  "prefer_related_applications": false,
+  "icons": [
+    {"src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+    {"src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+    {"src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
+  ]
+}
